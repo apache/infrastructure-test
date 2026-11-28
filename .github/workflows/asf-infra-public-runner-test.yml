@@ -1,14 +1,94 @@
-name: Simple amd64 test
+name: ASF Infra public runner test
 
-on: 
+# Smoke tests for the asf-infra-public-runner pool (infra-runner2-he-de),
+# checking the software provisioned by runner_asf in infrastructure-p6.
+
+on:
   workflow_dispatch:
 
-jobs:
-  runner-test:
+defaults:
+  run:
+    shell: bash
 
+jobs:
+  host:
     runs-on: ["self-hosted", "asf-infra-public-runner"]
-    
     steps:
-    - name: Get default jdk
+    - name: Runner info
       run: |
+        set -euo pipefail
+        uname -a
+        . /etc/os-release && echo "OS: ${PRETTY_NAME}"
+        echo "User: $(id)"
+        echo "Workspace: ${GITHUB_WORKSPACE}"
+        echo "Runner: ${RUNNER_NAME} (${RUNNER_OS}/${RUNNER_ARCH})"
+        df -h "${GITHUB_WORKSPACE}"
+
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Default Java is 17
+      run: |
+        set -euo pipefail
         java -version
+        echo "JAVA_HOME=${JAVA_HOME:?JAVA_HOME not set}"
+        java -version 2>&1 | grep -q 'version "17\.'
+        "${JAVA_HOME}/bin/java" -version 2>&1 | grep -q 'version "17\.'
+
+    - name: Build tools
+      run: |
+        set -euo pipefail
+        ant -version
+        mvn -version
+        gradle --version
+        mvn -version | grep -q 'Apache Maven 3\.10\.0'
+        gradle --version | grep -q 'Gradle 9\.9\.1'
+
+    - name: Docker
+      run: |
+        set -euo pipefail
+        docker version
+        docker buildx version
+        docker compose version
+        docker run --rm hello-world
+
+    - name: Installed tools
+      run: |
+        set -uo pipefail
+        missing=0
+        for cmd in 7z aria2c autoconf automake bison brotli buildah cmake \
+                   docker-credential-ecr-login flex g++ gcc git git-ftp git-lfs \
+                   gpg jq lz4 m4 make mediainfo hg nc ninja parallel patchelf \
+                   pigz pkg-config podman python rpm rsync shellcheck skopeo \
+                   sqlite3 sshpass swig tree unzip upx wget xvfb-run yamllint \
+                   zip zstd zsync; do
+          if path=$(command -v "$cmd"); then
+            echo "ok       $cmd ($path)"
+          else
+            echo "MISSING  $cmd"
+            missing=$((missing + 1))
+          fi
+        done
+        [ "$missing" -eq 0 ] || { echo "::error::${missing} tool(s) missing"; exit 1; }
+
+  java:
+    runs-on: ["self-hosted", "asf-infra-public-runner"]
+    strategy:
+      fail-fast: false
+      matrix:
+        jdk: [8, 11, 17, 21, 25]
+    steps:
+    - name: Compile and run with JDK ${{ matrix.jdk }}
+      run: |
+        set -euo pipefail
+        var="JAVA_HOME_${{ matrix.jdk }}_X64"
+        jhome="${!var:?${var} not set}"
+        echo "${var}=${jhome}"
+        "${jhome}/bin/java" -version
+        if [ "${{ matrix.jdk }}" = "8" ]; then want='version "1\.8\.'; else want='version "${{ matrix.jdk }}[."]'; fi
+        "${jhome}/bin/java" -version 2>&1 | grep -qE "${want}"
+        dir=$(mktemp -d)
+        printf 'public class Hello { public static void main(String[] a) { System.out.println("Hello from " + System.getProperty("java.version")); } }\n' > "${dir}/Hello.java"
+        "${jhome}/bin/javac" -d "${dir}" "${dir}/Hello.java"
+        "${jhome}/bin/java" -cp "${dir}" Hello
+        rm -rf "${dir}"
