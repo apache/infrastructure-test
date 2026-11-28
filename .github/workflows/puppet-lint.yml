@@ -12,6 +12,6 @@ jobs:
       uses: actions/checkout@v1
 
     - name: puppet-lint
-      uses: scottbrenner/puppet-lint-action@master
+      uses: scottbrenner/puppet-lint-action@e1d7a6f12f5fa61ad1ee7254d25c91e759297d0a  # last Docker-based release; later versions need Ruby on the runner
       with:
         args: ./
