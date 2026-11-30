@@ -25,7 +25,7 @@ jobs:
         df -h "${GITHUB_WORKSPACE}"
 
     - name: Checkout
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
 
     - name: Default Java is 17
       run: |
@@ -92,3 +92,102 @@ jobs:
         "${jhome}/bin/javac" -d "${dir}" "${dir}/Hello.java"
         "${jhome}/bin/java" -cp "${dir}" Hello
         rm -rf "${dir}"
+
+  docker:
+    runs-on: ["self-hosted", "asf-infra-public-runner"]
+    steps:
+    - name: Rootless daemon
+      run: |
+        set -euo pipefail
+        echo "DOCKER_HOST=${DOCKER_HOST:?DOCKER_HOST not set}"
+        [ "${DOCKER_HOST}" = "unix:///run/user/$(id -u)/docker.sock" ] \
+          || { echo "::error::DOCKER_HOST does not point at this user's rootless socket"; exit 1; }
+        secopts=$(docker info --format '{{.SecurityOptions}}')
+        echo "${secopts}"
+        grep -q rootless <<< "${secopts}"
+        docker info --format 'Docker root dir: {{.DockerRootDir}}'
+
+    - name: Build and run an image
+      run: |
+        set -euo pipefail
+        dir=$(mktemp -d)
+        printf 'FROM alpine:3\nRUN echo built-ok > /built\nCMD ["cat", "/built"]\n' > "${dir}/Dockerfile"
+        tag="runner-test:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+        docker buildx build --load -t "${tag}" "${dir}"
+        docker run --rm "${tag}" | grep -q built-ok
+        docker image rm "${tag}"
+        rm -rf "${dir}"
+
+    - name: Container networking
+      run: |
+        set -euo pipefail
+        docker pull -q alpine:3
+        # Capture first: piping into grep -q kills wget early (SIGPIPE) and pipefail fails the step.
+        page=$(docker run --rm alpine:3 wget -qO- https://www.apache.org/)
+        grep -qi apache <<< "${page}" || { echo "::error::unexpected response from www.apache.org"; exit 1; }
+        echo "Fetched ${#page} bytes from www.apache.org"
+
+    - name: Bind mount ownership
+      run: |
+        set -euo pipefail
+        mkdir -p "${GITHUB_WORKSPACE}/mount-test"
+        docker run --rm -v "${GITHUB_WORKSPACE}/mount-test:/data" alpine:3 \
+          sh -c 'echo from-container > /data/file && id'
+        owner=$(stat -c %U "${GITHUB_WORKSPACE}/mount-test/file")
+        echo "File owned by ${owner}"
+        [ "${owner}" = "$(id -un)" ] \
+          || { echo "::error::container-written file is owned by ${owner}, not $(id -un)"; exit 1; }
+        grep -q from-container "${GITHUB_WORKSPACE}/mount-test/file"
+        rm -rf "${GITHUB_WORKSPACE}/mount-test"
+
+    - name: Docker Compose
+      run: |
+        set -euo pipefail
+        dir=$(mktemp -d)
+        cat > "${dir}/compose.yaml" <<'YAML'
+        services:
+          web:
+            image: nginx:alpine
+          client:
+            image: alpine:3
+            depends_on: [web]
+            command: sh -c 'for i in 1 2 3 4 5; do wget -qO- http://web/ && exit 0; sleep 2; done; exit 1'
+        YAML
+        docker compose -f "${dir}/compose.yaml" -p "rt${GITHUB_RUN_ID}" up \
+          --abort-on-container-exit --exit-code-from client
+        docker compose -f "${dir}/compose.yaml" -p "rt${GITHUB_RUN_ID}" down
+        rm -rf "${dir}"
+
+  container-job:
+    runs-on: ["self-hosted", "asf-infra-public-runner"]
+    container: redis:7
+    services:
+      redis:
+        image: redis:7
+    steps:
+    - name: Run inside a job container
+      run: |
+        set -euo pipefail
+        cat /etc/os-release | head -2
+        echo "Workspace: ${GITHUB_WORKSPACE}"
+        touch "${GITHUB_WORKSPACE}/written-in-container" && rm "${GITHUB_WORKSPACE}/written-in-container"
+
+    - name: Reach service container by name
+      run: redis-cli -h redis ping | grep -q PONG
+
+  service-on-host:
+    runs-on: ["self-hosted", "asf-infra-public-runner"]
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+    steps:
+    - name: Reach service container via localhost port
+      run: |
+        set -euo pipefail
+        for i in $(seq 1 10); do
+          if printf 'PING\r\n' | nc -w 2 localhost 6379 | grep -q PONG; then echo PONG; exit 0; fi
+          sleep 2
+        done
+        echo "::error::no PONG from redis on localhost:6379"; exit 1
