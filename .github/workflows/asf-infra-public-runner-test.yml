@@ -102,7 +102,9 @@ jobs:
         echo "DOCKER_HOST=${DOCKER_HOST:?DOCKER_HOST not set}"
         [ "${DOCKER_HOST}" = "unix:///run/user/$(id -u)/docker.sock" ] \
           || { echo "::error::DOCKER_HOST does not point at this user's rootless socket"; exit 1; }
-        docker info --format '{{.SecurityOptions}}' | tee /dev/stderr | grep -q rootless
+        secopts=$(docker info --format '{{.SecurityOptions}}')
+        echo "${secopts}"
+        grep -q rootless <<< "${secopts}"
         docker info --format 'Docker root dir: {{.DockerRootDir}}'
 
     - name: Build and run an image
@@ -119,7 +121,11 @@ jobs:
     - name: Container networking
       run: |
         set -euo pipefail
-        docker run --rm alpine:3 wget -qO- https://www.apache.org/ | grep -qi apache
+        docker pull -q alpine:3
+        # Capture first: piping into grep -q kills wget early (SIGPIPE) and pipefail fails the step.
+        page=$(docker run --rm alpine:3 wget -qO- https://www.apache.org/)
+        grep -qi apache <<< "${page}" || { echo "::error::unexpected response from www.apache.org"; exit 1; }
+        echo "Fetched ${#page} bytes from www.apache.org"
 
     - name: Bind mount ownership
       run: |
