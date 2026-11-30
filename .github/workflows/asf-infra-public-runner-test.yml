@@ -25,7 +25,7 @@ jobs:
         df -h "${GITHUB_WORKSPACE}"
 
     - name: Checkout
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
 
     - name: Default Java is 17
       run: |
