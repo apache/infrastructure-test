@@ -1,0 +1,209 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+// Infra tests for the Windows build nodes. Runs once a month on the 3rd.
+//
+// Consolidates these freestyle jobs on ci-infra.apache.org:
+//   infra-test-ant-windows, infra-test-maven-windows, infra-test-jdk-windows,
+//   infra-test-docker-windows, infra-test-docker-windows-all
+//
+// Each test stage catches its own failures, so one broken tool marks the build
+// failed but does not stop the remaining stages from running.
+//
+// NOTE: jenkins-win-azr-12 is commented out of every node list below while it
+// is being looked into: cells for it sit in the queue and never finish.
+
+pipeline {
+    // No executor for the pipeline as a whole: every cell picks its own Windows node.
+    agent none
+
+    parameters {
+        booleanParam(name: 'DOCKER_ALL_NODES', defaultValue: false,
+                     description: 'Also run the Docker check on every Windows node, not just those labelled Windows-Docker.')
+    }
+
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '5'))
+        disableConcurrentBuilds()
+        // No SCM content is needed on the nodes, so don't check out this repo on each one.
+        skipDefaultCheckout()
+    }
+
+    triggers {
+        cron('H 3 3 * *')
+    }
+
+    environment {
+        JAVA_LATEST = 'F:\\jenkins\\tools\\java\\latest'
+    }
+
+    stages {
+        stage('Ant') {
+            matrix {
+                agent { label "${WINDOWS_NODE}" }
+                options { timeout(time: 1, unit: 'HOURS') }
+                axes {
+                    axis {
+                        name 'ANT_VERSION'
+                        values '1.8.4', '1.9.16', '1.10.14', '1.10.15'
+                    }
+                    axis {
+                        name 'WINDOWS_NODE'
+                        values 'jenkins-win-azr-1', 'jenkins-win-azr-2', 'jenkins-win-azr-3',
+                               'jenkins-win-azr-4', 'jenkins-win-azr-5', 'jenkins-win-azr-6',
+                               'jenkins-win-azr-7', 'jenkins-win-azr-8', 'jenkins-win-azr-9',
+                               'jenkins-win-azr-10', 'jenkins-win-azr-11' //, 'jenkins-win-azr-12'
+                    }
+                }
+                stages {
+                    stage('ant -version') {
+                        steps {
+                            catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                                bat "F:\\jenkins\\tools\\ant\\apache-ant-${ANT_VERSION}\\bin\\ant -version"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Maven') {
+            matrix {
+                agent { label "${WINDOWS_NODE}" }
+                options { timeout(time: 1, unit: 'HOURS') }
+                axes {
+                    axis {
+                        name 'MAVEN_VERSION'
+                        values '2.2.1', '3.0.5', '3.1.1', '3.2.5', '3.3.9', '3.5.4', '3.6.3',
+                               '3.8.7', '3.9.2', '3.9.3', '3.9.6', '4.0.0-alpha-8'
+                    }
+                    axis {
+                        name 'WINDOWS_NODE'
+                        values 'jenkins-win-azr-1', 'jenkins-win-azr-2', 'jenkins-win-azr-3',
+                               'jenkins-win-azr-4', 'jenkins-win-azr-5', 'jenkins-win-azr-6',
+                               'jenkins-win-azr-7', 'jenkins-win-azr-8', 'jenkins-win-azr-9',
+                               'jenkins-win-azr-10', 'jenkins-win-azr-11' //, 'jenkins-win-azr-12'
+                    }
+                }
+                stages {
+                    stage('mvn -version') {
+                        environment {
+                            JAVA_HOME = "${JAVA_LATEST}"
+                        }
+                        steps {
+                            catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                                bat "F:\\jenkins\\tools\\maven\\apache-maven-${MAVEN_VERSION}\\bin\\mvn -version"
+                                bat "F:\\jenkins\\tools\\maven\\apache-maven-${MAVEN_VERSION}\\bin\\mvn help:evaluate -Dexpression=settings.localRepository -q -DforceStdout"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('JDK') {
+            matrix {
+                agent { label "${WINDOWS_NODE}" }
+                options { timeout(time: 1, unit: 'HOURS') }
+                axes {
+                    axis {
+                        name 'WINDOWS_NODE'
+                        values 'jenkins-win-azr-1', 'jenkins-win-azr-2', 'jenkins-win-azr-3',
+                               'jenkins-win-azr-4', 'jenkins-win-azr-5', 'jenkins-win-azr-6',
+                               'jenkins-win-azr-7', 'jenkins-win-azr-8', 'jenkins-win-azr-9',
+                               'jenkins-win-azr-10', 'jenkins-win-azr-11' //, 'jenkins-win-azr-12'
+                    }
+                }
+                stages {
+                    stage('java/javac -version') {
+                        environment {
+                            JAVA_HOME = "${JAVA_LATEST}"
+                        }
+                        steps {
+                            catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                                bat '''
+                                    "%JAVA_HOME%\\bin\\java" -version
+                                    java -version
+                                    rem javac 1.5 exits with error status if no file is provided
+                                    echo // > dummy.java
+                                    "%JAVA_HOME%\\bin\\javac" -version dummy.java
+                                '''
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Docker') {
+            agent { label 'Windows-Docker' }
+            options { timeout(time: 1, unit: 'HOURS') }
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    bat 'c:\\windows\\system32\\docker.exe ps --all'
+                }
+            }
+        }
+
+        stage('Docker (all nodes)') {
+            when { expression { params.DOCKER_ALL_NODES } }
+            matrix {
+                agent { label "${WINDOWS_NODE}" }
+                options { timeout(time: 1, unit: 'HOURS') }
+                axes {
+                    axis {
+                        name 'WINDOWS_NODE'
+                        values 'jenkins-win-azr-1', 'jenkins-win-azr-2', 'jenkins-win-azr-3',
+                               'jenkins-win-azr-4', 'jenkins-win-azr-5', 'jenkins-win-azr-6',
+                               'jenkins-win-azr-7', 'jenkins-win-azr-8', 'jenkins-win-azr-9',
+                               'jenkins-win-azr-10', 'jenkins-win-azr-11' //, 'jenkins-win-azr-12'
+                    }
+                }
+                stages {
+                    stage('docker ps') {
+                        steps {
+                            catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                                bat 'c:\\windows\\system32\\docker.exe ps --all'
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Mail on failure or unstable, and when the build recovers.
+    post {
+        failure {
+            mail to: 'notifications@infra.apache.org',
+                 subject: "FAILED: ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                 body: "Build failed: ${env.BUILD_URL}"
+        }
+        unstable {
+            mail to: 'notifications@infra.apache.org',
+                 subject: "UNSTABLE: ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                 body: "Build is unstable: ${env.BUILD_URL}"
+        }
+        fixed {
+            mail to: 'notifications@infra.apache.org',
+                 subject: "FIXED: ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                 body: "Build is back to normal: ${env.BUILD_URL}"
+        }
+    }
+}
