@@ -89,7 +89,7 @@ pipeline {
 
         stage('Docker') {
             agent { label 'Windows-Docker' }
-            options { timeout(time: 1, unit: 'HOURS') }
+            options { timeout(time: 15, unit: 'MINUTES') }
             steps {
                 catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                     bat "${DOCKER} ps --all"
@@ -119,50 +119,67 @@ pipeline {
 }
 
 // Runs every check on one Windows node. The timeout includes the time spent
-// waiting in the queue, so a node that is offline cannot hang the build.
+// waiting in the queue, so a node that is offline cannot hang the build. A
+// timeout marks the build failed and lets the other nodes and stages carry on,
+// rather than aborting the whole build.
 def testWindowsNode(String nodeName, boolean dockerCheck) {
-    timeout(time: 1, unit: 'HOURS') {
-        node(nodeName) {
-            stage("${nodeName}: Ant") {
-                for (v in ANT_VERSIONS) {
-                    catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-                        bat "${TOOLS_DIR}\\ant\\apache-ant-${v}\\bin\\ant -version"
+    try {
+        timeout(time: 15, unit: 'MINUTES') {
+            node(nodeName) {
+                stage("${nodeName}: Ant") {
+                    // Point Ant at a known JDK so this checks Ant itself, not the node's PATH.
+                    withEnv(["JAVA_HOME=${JAVA_LATEST}"]) {
+                        for (v in ANT_VERSIONS) {
+                            catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                                bat "${TOOLS_DIR}\\ant\\apache-ant-${v}\\bin\\ant -version"
+                            }
+                        }
                     }
                 }
-            }
 
-            stage("${nodeName}: Maven") {
-                withEnv(["JAVA_HOME=${JAVA_LATEST}"]) {
-                    for (v in MAVEN_VERSIONS) {
+                stage("${nodeName}: Maven") {
+                    withEnv(["JAVA_HOME=${JAVA_LATEST}"]) {
+                        for (v in MAVEN_VERSIONS) {
+                            catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                                bat "${TOOLS_DIR}\\maven\\apache-maven-${v}\\bin\\mvn -version"
+                                bat "${TOOLS_DIR}\\maven\\apache-maven-${v}\\bin\\mvn help:evaluate -Dexpression=settings.localRepository -q -DforceStdout"
+                            }
+                        }
+                    }
+                }
+
+                stage("${nodeName}: JDK") {
+                    withEnv(["JAVA_HOME=${JAVA_LATEST}"]) {
+                        // Separate steps, so each check can fail on its own: in one batch
+                        // script only the last command's exit code counts.
                         catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-                            bat "${TOOLS_DIR}\\maven\\apache-maven-${v}\\bin\\mvn -version"
-                            bat "${TOOLS_DIR}\\maven\\apache-maven-${v}\\bin\\mvn help:evaluate -Dexpression=settings.localRepository -q -DforceStdout"
+                            bat '"%JAVA_HOME%\\bin\\java" -version'
+                        }
+                        catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                            // java on the node's PATH, as builds that don't set JAVA_HOME use it
+                            bat 'java -version'
+                        }
+                        catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                            // javac 1.5 exits with error status if no file is provided
+                            bat '''
+                                echo // > dummy.java
+                                "%JAVA_HOME%\\bin\\javac" -version dummy.java
+                            '''
+                        }
+                    }
+                }
+
+                if (dockerCheck) {
+                    stage("${nodeName}: Docker") {
+                        catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                            bat "${DOCKER} ps --all"
                         }
                     }
                 }
             }
-
-            stage("${nodeName}: JDK") {
-                withEnv(["JAVA_HOME=${JAVA_LATEST}"]) {
-                    catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-                        bat '''
-                            "%JAVA_HOME%\\bin\\java" -version
-                            java -version
-                            rem javac 1.5 exits with error status if no file is provided
-                            echo // > dummy.java
-                            "%JAVA_HOME%\\bin\\javac" -version dummy.java
-                        '''
-                    }
-                }
-            }
-
-            if (dockerCheck) {
-                stage("${nodeName}: Docker") {
-                    catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-                        bat "${DOCKER} ps --all"
-                    }
-                }
-            }
         }
+    } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+        echo "${nodeName}: timed out or was interrupted (is the node offline?)"
+        currentBuild.result = 'FAILURE'
     }
 }
